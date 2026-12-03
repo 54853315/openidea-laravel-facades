@@ -24,6 +24,9 @@ pub const FACADE_SOURCE: &str = "vendor/laravel/framework/src/Illuminate/Support
 /// Where applications add aliases of their own (Laravel 10 and earlier).
 pub const CONFIG_SOURCE: &str = "config/app.php";
 
+/// Composer's record of installed packages, which carries package discovery data.
+pub const INSTALLED_SOURCE: &str = "vendor/composer/installed.json";
+
 /// A target class for an alias, without a leading backslash.
 pub type Aliases = BTreeMap<String, String>;
 
@@ -43,6 +46,25 @@ pub fn default_aliases(source: &str) -> Aliases {
     for (alias, value) in parse_string_map(body) {
         if let Some(target) = resolve(&value, "Illuminate\\Support\\Facades", &uses) {
             out.insert(alias, target);
+        }
+    }
+    out
+}
+
+/// Aliases packages register through Laravel's package discovery
+/// (`extra.laravel.aliases` in `vendor/composer/installed.json`).
+pub fn package_aliases(installed: &str) -> Aliases {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(installed) else { return Aliases::new() };
+    let packages = value.get("packages").unwrap_or(&value).as_array().cloned().unwrap_or_default();
+    let mut out = Aliases::new();
+    for package in &packages {
+        let Some(aliases) = package.pointer("/extra/laravel/aliases").and_then(|a| a.as_object()) else { continue };
+        for (alias, target) in aliases {
+            let Some(target) = target.as_str() else { continue };
+            let target = target.trim_start_matches('\\');
+            if valid_class(target) {
+                out.insert(alias.clone(), target.to_owned());
+            }
         }
     }
     out
@@ -337,6 +359,24 @@ return [
 ];
 "#;
         assert!(config_aliases(source).is_empty());
+    }
+
+    #[test]
+    fn reads_aliases_packages_register_for_package_discovery() {
+        let installed = r#"{"packages":[
+            {"name":"vendor/payments","extra":{"laravel":{"aliases":{"Billing":"Vendor\\Payments\\Facades\\Billing"}}}},
+            {"name":"vendor/other","extra":{"laravel":{"providers":[]}}},
+            {"name":"broken/package","extra":{"laravel":{"aliases":{"Bad":"not a class!"}}}}
+        ]}"#;
+        let aliases = package_aliases(installed);
+        assert_eq!(aliases["Billing"], "Vendor\\Payments\\Facades\\Billing");
+        assert!(!aliases.contains_key("Bad"));
+        assert_eq!(aliases.len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_installed_file_adds_no_aliases() {
+        assert!(package_aliases("not json").is_empty());
     }
 
     #[test]

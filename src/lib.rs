@@ -131,6 +131,11 @@ fn ensure(project: &Project) -> Result<Outcome, Error> {
             aliases.insert(alias, target);
         }
     }
+    if let Some(installed) = read_optional(project, facades::INSTALLED_SOURCE)? {
+        for (alias, target) in facades::package_aliases(&installed) {
+            aliases.insert(alias, target);
+        }
+    }
     if aliases.is_empty() {
         return Ok(Outcome::NoAliases);
     }
@@ -339,6 +344,23 @@ abstract class Facade
         let mut plugin = LaravelFacades::default();
         plugin.handle_events(&[Event::FileOpened("/p/index.php".into())], &host.invocation());
         assert!(host.process_runs().is_empty());
+    }
+
+    #[test]
+    fn package_discovered_aliases_are_written_too() {
+        let host = MockHost::install().with_capabilities(&["project.read", "events", "process:tee"]);
+        project(&host);
+        host.add_file(
+            "vendor/composer/installed.json",
+            r#"{"packages":[{"name":"vendor/payments","extra":{"laravel":{"aliases":{"Billing":"Vendor\\Payments\\Facades\\Billing"}}}}]}"#,
+        );
+        let written = std::rc::Rc::new(std::cell::RefCell::new(None));
+        tee(&host, written.clone());
+
+        let mut plugin = LaravelFacades::default();
+        plugin.handle_events(&[Event::FileOpened("/p/routes/api.php".into())], &host.invocation());
+        let text = written.borrow().clone().expect("tee received the stub");
+        assert!(text.contains("class_alias(\\Vendor\\Payments\\Facades\\Billing::class, 'Billing');"));
     }
 
     #[test]
